@@ -163,6 +163,8 @@ static GF_Err xviddec_configure_pid(GF_Filter *filter, GF_FilterPid *pid, Bool i
 	//copy properties at init or reconfig
 	gf_filter_pid_copy_properties(ctx->opid, ctx->ipid);
 	gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_CODECID, &PROP_UINT(GF_CODECID_RAW) );
+	//known before the stream is read: without it the pid goes to the muxer as it is, and the encoder is left out
+	gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_PIXFMT, &PROP_UINT(GF_PIXEL_YUV) );
 
 	p = gf_filter_pid_get_property(pid, GF_PROP_PID_DECODER_CONFIG);
 	if (p && p->value.data.ptr && p->value.data.size) {
@@ -248,6 +250,7 @@ static GF_Err xviddec_process(GF_Filter *filter)
 	XVID_DEC_FRAME frame;
 #else
 	xvid_dec_frame_t frame;
+	xvid_dec_stats_t stats;
 #endif
 	u8 *buffer;
 	u32 i, count;
@@ -362,7 +365,13 @@ packed_frame :
 	}
 	src_pck = gf_list_get(ctx->src_packets, 0);
 
+#ifdef XVID_USE_OLD_API
 	res = xvid_decore(ctx->codec, XVID_DEC_DECODE, &frame, NULL);
+#else
+	memset(&stats, 0, sizeof(stats));
+	stats.version = XVID_VERSION;
+	res = xvid_decore(ctx->codec, XVID_DEC_DECODE, &frame, &stats);
+#endif
 	if (res < 0) {
 		gf_filter_pck_discard(dst_pck);
 		if (pck) gf_filter_pid_drop_packet(ctx->ipid);
@@ -376,6 +385,24 @@ packed_frame :
 		}
 		return pck ? GF_NON_COMPLIANT_BITSTREAM : GF_OK;
 	}
+
+#ifndef XVID_USE_OLD_API
+	/*headers alone, or a picture kept for later: the buffer was not written*/
+	if (stats.type <= 0) {
+		gf_filter_pck_discard(dst_pck);
+		if (pck && (res > 0) && (res + 6 < frame.length)) {
+			frame.bitstream = ((char *)frame.bitstream) + res;
+			frame.length -= res;
+			goto packed_frame;
+		}
+		if (pck) {
+			gf_filter_pid_drop_packet(ctx->ipid);
+			return GF_OK;
+		}
+		gf_filter_pid_set_eos(ctx->opid);
+		return GF_EOS;
+	}
+#endif
 
 	if (ctx->first_frame) {
 		ctx->first_frame = GF_FALSE;

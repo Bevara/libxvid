@@ -1,6 +1,6 @@
 {
     "name": "libxvid",
-    "version": "1.0.2",
+    "version": "1.0.12",
     "description": "XVid decoder",
     "filters": [
         "xviddec",
